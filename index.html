@@ -7135,15 +7135,15 @@ document.addEventListener('DOMContentLoaded', () => {
 ;
 'use strict';
 /* =====================================================================
- *  AI features (Gemini, bring-your-own-key): study-buddy chat and
- *  "Summarize with AI". The key stays in this browser (localStorage)
- *  and requests go directly from the page to Google's Gemini API.
+ *  AI features: study-buddy chat and "Summarize with AI".
+ *  Gemini is called through Firebase AI Logic (Gemini Developer API) with
+ *  the site's Firebase project: students only need to sign in with Google.
  * ===================================================================== */
 const AI = {
-  API: 'https://generativelanguage.googleapis.com/v1beta',
-  FALLBACK_MODEL: 'gemini-3.5-flash',
-  key() { return LS.get('aiKey', ''); },
-  model() { return LS.get('aiModel', '') || this.FALLBACK_MODEL; },
+  // tried in order; the first one that works is remembered
+  MODELS: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
+  model() { const m = LS.get('aiModel2', ''); return this.MODELS.includes(m) ? m : this.MODELS[0]; },
+  ready() { return typeof Auth !== 'undefined' && !!Auth.user; },
   history: LS.get('aiChat', []),
   summaries: {},
 
@@ -7152,7 +7152,7 @@ const AI = {
       <button class="ai-fab" id="aiFab" title="Study buddy (AI)">✦ Ask AI</button>
       <div class="ai-chat hidden" id="aiChat">
         <div class="ai-ch"><b>✦ Study buddy</b><span class="ai-sub" id="aiCtx"></span><span class="sp"></span>
-          <button class="ai-x" id="aiClear" title="Start a new conversation">New</button><button class="ai-x" id="aiSet" title="AI settings">⚙</button><button class="ai-x" id="aiClose" title="Close">✕</button></div>
+          <button class="ai-x" id="aiClear" title="Start a new conversation">New</button><button class="ai-x" id="aiClose" title="Close">✕</button></div>
         <div class="ai-msgs" id="aiMsgs"></div>
         <div class="ai-opts"><label><input type="checkbox" id="aiUseCode" checked> my code</label><label><input type="checkbox" id="aiUseTerm" checked> terminal output</label><label><input type="checkbox" id="aiUseLesson" checked> current lesson</label></div>
         <form class="ai-in" id="aiForm"><textarea id="aiText" rows="2" placeholder="Ask anything about the lesson, your code or an error… (Enter to send)"></textarea><button class="btn primary" id="aiSend">Send</button></form>
@@ -7160,15 +7160,15 @@ const AI = {
       <div class="ai-modal hidden" id="aiModal"><div class="ai-box" id="aiBox"></div></div>`);
     $('#aiFab').onclick = () => this.toggleChat(true);
     $('#aiClose').onclick = () => this.toggleChat(false);
-    $('#aiSet').onclick = () => this.settings();
     $('#aiClear').onclick = () => { this.history = []; LS.set('aiChat', []); this.renderChat(); };
     $('#aiForm').onsubmit = e => { e.preventDefault(); this.send(); };
     $('#aiText').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.send(); } };
     $('#aiModal').onclick = e => { if (e.target.id === 'aiModal') this.closeModal(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') this.closeModal(); });
     const tb = document.querySelector('.topbar .tb-right');
-    tb.insertAdjacentHTML('afterbegin', '<button class="tbtn" id="btnAI" title="AI settings (Gemini key)">✦ AI</button>');
-    $('#btnAI').onclick = () => this.settings();
+    tb.insertAdjacentHTML('afterbegin', '<button class="tbtn" id="btnAI" title="Ask the AI study buddy">✦ AI</button>');
+    $('#btnAI').onclick = () => this.toggleChat($('#aiChat').classList.contains('hidden'));
+    try { localStorage.removeItem('ulfs3.aiKey'); localStorage.removeItem('ulfs3.aiModel'); } catch (e) { }   // keys from the old bring-your-own-key version
     // hook lesson rendering to add the summarize button
     const orig = App.showLesson.bind(App);
     App.showLesson = l => { orig(l); this.decorateLesson(l); };
@@ -7176,66 +7176,52 @@ const AI = {
     this.renderChat();
   },
 
-  /* ------------------------------------------------------------ settings */
-  settings(after) {
-    const key = this.key();
-    this.openModal(`<div class="ai-mh"><b>✦ AI settings — Google Gemini</b><button class="ai-x" data-close>✕</button></div>
-      <div class="ai-mb">
-        <p>The AI features use <b>your own free Gemini API key</b>. Usage counts against your Google account's quota, not the university's.</p>
-        <ol><li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → API keys</a> and sign in with your Google account.</li>
-        <li>Click <b>Create API key</b> and copy it.</li><li>Paste it below and press <b>Save &amp; test</b>.</li></ol>
-        <label class="ai-l">Gemini API key<input type="password" id="aiKeyIn" value="${escHTML(key)}" placeholder="AIza…" autocomplete="off"></label>
-        <label class="ai-l">Model<select id="aiModelIn"><option value="${escHTML(this.model())}">${escHTML(this.model())}</option></select></label>
-        <div class="ai-row"><button class="btn primary" id="aiSave">Save &amp; test</button>${key ? '<button class="btn light" id="aiForget">Remove key</button>' : ''}<span id="aiStatus" class="ai-sub"></span></div>
-        <p class="ai-note">Your key is stored only in this browser (localStorage) and is sent only to Google's Gemini API. Don't use this on a shared computer, and remove the key when you are done.</p>
-      </div>`);
-    const st = $('#aiStatus');
-    if (key) this.loadModels(key).catch(() => {});
-    $('#aiSave').onclick = async () => {
-      const k = $('#aiKeyIn').value.trim();
-      if (!k) { st.textContent = 'Paste a key first.'; return; }
-      st.textContent = 'Testing…';
-      try {
-        await this.loadModels(k);
-        LS.set('aiKey', k); LS.set('aiModel', $('#aiModelIn').value);
-        await this.generate('Reply with the single word: OK', [{ role: 'user', parts: [{ text: 'ping' }] }], 20);
-        st.innerHTML = '<span style="color:var(--lu-green)">✓ Connected (' + escHTML(this.model()) + ')</span>';
-        if (after) setTimeout(() => { this.closeModal(); after(); }, 500);
-      } catch (e) { st.innerHTML = '<span style="color:var(--lu-red)">✗ ' + escHTML(e.message) + '</span>'; }
-    };
-    $('#aiModelIn').onchange = e => LS.set('aiModel', e.target.value);
-    const f = $('#aiForget'); if (f) f.onclick = () => { LS.set('aiKey', ''); this.closeModal(); App.toast('Gemini key removed'); };
-  },
-  async loadModels(k) {
-    const r = await fetch(this.API + '/models?pageSize=200', { headers: { 'x-goog-api-key': k } });
-    const j = await r.json();
-    if (!r.ok) throw new Error((j.error && j.error.message) || 'HTTP ' + r.status);
-    const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map(m => m.name.replace(/^models\//, '')).filter(n => /^gemini/.test(n) && !/(tts|image|live|audio|embedding|transcribe|translate|omni)/.test(n));
-    if (!names.length) return;
-    const ver = n => { const m = /gemini-(\d+(?:\.\d+)?)/.exec(n); return m ? parseFloat(m[1]) : 0; };
-    names.sort((a, b) => (/preview|exp/.test(a) - /preview|exp/.test(b)) || ver(b) - ver(a) || (/flash/.test(b) - /flash/.test(a)) || a.localeCompare(b));
-    const saved = LS.get('aiModel', '');
-    const best = names.includes(saved) ? saved : (names.find(n => /flash/.test(n) && !/lite|preview|exp/.test(n)) || names[0]);
-    const sel = $('#aiModelIn'); if (sel) { sel.innerHTML = names.map(n => `<option ${n === best ? 'selected' : ''}>${escHTML(n)}</option>`).join(''); }
-    if (!saved || !names.includes(saved)) LS.set('aiModel', best);
+  /* ------------------------------------------------------------ sign-in gate */
+  needSignIn(after) {
+    Auth.after = after;
+    const web = Auth.onWeb();
+    this.openModal(`<div class="ai-mh"><b>✦ Sign in to use the AI</b><button class="ai-x" data-close>✕</button></div>
+      <div class="ai-mb"><p>The AI study buddy is free for students of the Faculty. Sign in with your Google account to use it — no API key needed.</p>
+      ${web ? '<button class="signin big" id="aiSignIn">' + (document.querySelector('.acct svg') ? document.querySelector('.acct svg').outerHTML : '') + '<span>Sign in with Google</span></button>'
+        : '<p>Sign-in only works on the website: open <a href="https://moudzx.github.io/lu" target="_blank" rel="noopener">moudzx.github.io/lu</a>.</p>'}</div>`);
+    const b = $('#aiSignIn'); if (b) b.onclick = () => { this.closeModal(); Auth.signIn(); };
   },
 
-  /* ------------------------------------------------------------ API call */
+  /* ------------------------------------------------------------ API call (Firebase AI Logic) */
   async generate(system, contents, maxTokens) {
-    const k = this.key();
-    if (!k) throw new Error('No Gemini API key: open ✦ AI settings');
-    const body = { contents, generationConfig: { maxOutputTokens: maxTokens || 2048, temperature: 0.4 } };
-    if (system) body.systemInstruction = { parts: [{ text: system }] };
-    const r = await fetch(this.API + '/models/' + encodeURIComponent(this.model()) + ':generateContent', {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': k }, body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error((j.error && j.error.message) || 'HTTP ' + r.status);
-    const c = j.candidates && j.candidates[0];
-    const text = c && c.content && (c.content.parts || []).map(p => p.text || '').join('');
-    if (!text) throw new Error(c && c.finishReason ? 'No answer (' + c.finishReason + ')' : 'Empty answer');
-    return text;
+    if (!this.ready()) throw new Error('Sign in with Google to use the AI.');
+    const fb = await Auth.load();
+    if (!this.mod) this.mod = await import(Auth.SDK + 'firebase-ai.js');
+    const M = this.mod;
+    if (!this.ai) this.ai = M.getAI(fb.app, { backend: new M.GoogleAIBackend() });
+    const start = this.MODELS.indexOf(this.model());
+    let last;
+    for (let i = Math.max(0, start); i < this.MODELS.length; i++) {
+      const name = this.MODELS[i];
+      try {
+        const model = M.getGenerativeModel(this.ai, { model: name, systemInstruction: system || undefined, generationConfig: { maxOutputTokens: maxTokens || 2048, temperature: 0.4 } });
+        const r = await model.generateContent({ contents });
+        const text = r.response.text();
+        if (!text) throw new Error('Empty answer');
+        if (LS.get('aiModel2', '') !== name) LS.set('aiModel2', name);
+        return text;
+      } catch (e) {
+        last = e; const msg = String(e && e.message || e);
+        console.warn('AI model', name, msg);
+        // quota / rate limit: the same for every model, stop here
+        if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) throw new Error('The AI has reached its free usage limit for now. Please try again in a few minutes.');
+        // model not available for this project: try the next one
+        if (/404|not found|not supported|unsupported|billing|403|permission|invalid.*model/i.test(msg)) continue;
+        throw new Error(this.explain(msg));
+      }
+    }
+    throw new Error(this.explain(String(last && last.message || last)));
+  },
+  explain(msg) {
+    if (/api-not-enabled|firebasevertexai|firebaseml|AI Logic|has not been used|disabled/i.test(msg)) return 'The AI service is not enabled for this site yet (Firebase console → AI Logic → Get started).';
+    if (/network|fetch|Failed to fetch/i.test(msg)) return 'Could not reach the AI. Check your internet connection.';
+    if (/SAFETY|blocked/i.test(msg)) return 'The AI declined to answer this request.';
+    return 'AI error: ' + msg.replace(/^\[?FirebaseError\]?:?\s*/i, '').slice(0, 300);
   },
 
   /* ------------------------------------------------------------ summarize */
@@ -7248,9 +7234,9 @@ const AI = {
     $('#aiCtx').textContent = l.title;
   },
   async summarize(l, force) {
-    if (!this.key()) return this.settings(() => this.summarize(l));
+    if (!this.ready()) return this.needSignIn(() => this.summarize(l));
     const shell = body => this.openModal(`<div class="ai-mh"><b>✦ AI summary — ${escHTML(l.title)}</b><button class="ai-x" data-close>✕</button></div><div class="ai-mb ai-sum">${body}</div>
-      <div class="ai-mf"><span class="ai-sub">Generated by ${escHTML(this.model())} — AI can make mistakes; the lesson is the reference.</span><span class="sp"></span><button class="btn light" id="aiRegen">↻ Regenerate</button></div>`);
+      <div class="ai-mf"><span class="ai-sub">Generated by Gemini (${escHTML(this.model())}) — AI can make mistakes; the lesson is the reference.</span><span class="sp"></span><button class="btn light" id="aiRegen">↻ Regenerate</button></div>`);
     shell('<div class="ai-wait"><span></span><span></span><span></span> Summarizing the lesson…</div>');
     $('#aiRegen').onclick = () => this.summarize(l, true);
     try {
@@ -7264,9 +7250,8 @@ const AI = {
       $('#aiRegen').onclick = () => this.summarize(l, true);
       bindLesson($('#aiBox'), l, App);
     } catch (e) {
-      shell(`<div class="ai-err">✗ ${escHTML(e.message)}</div><p><a href="#" id="aiOpenSet">Open AI settings</a></p>`);
+      shell(`<div class="ai-err">✗ ${escHTML(e.message)}</div>`);
       $('#aiRegen').onclick = () => this.summarize(l, true);
-      $('#aiOpenSet').onclick = ev => { ev.preventDefault(); this.settings(); };
     }
   },
 
@@ -7274,11 +7259,11 @@ const AI = {
   toggleChat(open) {
     $('#aiChat').classList.toggle('hidden', !open);
     $('#aiFab').classList.toggle('hidden', open);
-    if (open) { if (App.cur) $('#aiCtx').textContent = App.cur.title; this.renderChat(); setTimeout(() => $('#aiText').focus(), 50); if (!this.key()) this.settings(); }
+    if (open) { if (App.cur) $('#aiCtx').textContent = App.cur.title; this.renderChat(); setTimeout(() => $('#aiText').focus(), 50); }
   },
   renderChat() {
     const M = $('#aiMsgs'); if (!M) return;
-    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi! I'm your I3303 study buddy.</b><br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Try:
+    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi${this.ready() ? ' ' + escHTML(Auth.first(Auth.name())) : ''}! I'm your I3303 study buddy.</b>${this.ready() ? '' : '<br><i>Sign in with Google (top right) to start chatting.</i>'}<br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Try:
       <div class="ai-sugg">${['Explain this lesson simply', 'Why does my program print twice?', 'Quiz me with 3 questions', 'What does this compiler error mean?'].map(s => `<button>${s}</button>`).join('')}</div></div>`;
     else M.innerHTML = this.history.map(m => `<div class="ai-m ${m.role}">${m.role === 'model' ? renderMD(m.text, App.cur || App.lessons[0], true) : escHTML(m.text).replace(/\n/g, '<br>')}</div>`).join('') + (this.busy ? '<div class="ai-m model"><div class="ai-wait"><span></span><span></span><span></span></div></div>' : '');
     M.querySelectorAll('.ai-sugg button').forEach(b => b.onclick = () => { $('#aiText').value = b.textContent; this.send(); });
@@ -7297,7 +7282,7 @@ const AI = {
   async send() {
     const ta = $('#aiText'); const q = ta.value.trim();
     if (!q || this.busy) return;
-    if (!this.key()) return this.settings(() => this.send());
+    if (!this.ready()) return this.needSignIn(() => this.send());
     ta.value = '';
     this.history.push({ role: 'user', text: q });
     this.busy = true; this.renderChat();
@@ -7386,7 +7371,7 @@ const Auth = {
     if (this.fb) return this.fb;
     const [app, auth, fs] = await Promise.all(['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map(f => import(this.SDK + f)));
     const a = app.initializeApp(window.LU_FIREBASE_CONFIG);
-    this.fb = { A: auth, F: fs, auth: auth.getAuth(a), db: fs.getFirestore(a) };
+    this.fb = { app: a, A: auth, F: fs, auth: auth.getAuth(a), db: fs.getFirestore(a) };
     return this.fb;
   },
   async start() {
@@ -7420,7 +7405,7 @@ const Auth = {
     if (!confirm('Sign out?\n\nYour progress is saved in your account. It will be removed from this browser so the next person starts fresh.')) return;
     await this.saveNow();
     await this.fb.A.signOut(this.fb.auth);
-    this.SYNC_KEYS.forEach(k => { try { localStorage.removeItem('ulfs3.' + k); } catch (e) { } });
+    this.SYNC_KEYS.concat(['aiChat']).forEach(k => { try { localStorage.removeItem('ulfs3.' + k); } catch (e) { } });
     location.hash = '#/'; location.reload();
   },
 
@@ -7443,6 +7428,8 @@ const Auth = {
     this.renderSlot();
     if (isNew && this.status === 'synced') { location.hash = '#/profile'; App.toast('Welcome! Complete your student profile.'); }
     else { App.route(); App.toast('Signed in as ' + this.name()); }
+    if (typeof AI !== 'undefined') AI.renderChat();
+    if (this.after && this.status === 'synced' && !isNew) { const f = this.after; this.after = null; setTimeout(f, 300); }
   },
 
   /* ---------- progress sync ---------- */
