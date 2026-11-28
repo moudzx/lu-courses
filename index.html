@@ -7219,7 +7219,7 @@ const AI = {
   /* ------------------------------------------------------------ API call (Firebase AI Logic) */
   async generate(system, contents, maxTokens) {
     const models = await this.models();
-    let last = '';
+    let last = '', got429 = '';
     for (const name of models) {
       let r, j;
       try {
@@ -7240,11 +7240,12 @@ const AI = {
       }
       last = (j.error && j.error.message) || ('HTTP ' + r.status);
       console.warn('AI model', name, r.status, last);
-      if (r.status === 429) throw new Error('The AI has reached its usage limit for now. Please try again in a minute.');
+      if (r.status === 429) { got429 = got429 || (name + ': ' + last); continue; }   // this model has no quota left (or none on the free tier): try the next one
       if (r.status === 400 && /API key|API_KEY/i.test(last) || r.status === 401) throw new Error('The site\'s AI key was rejected by Google: ' + last);
       if (r.status === 404 || r.status === 400 || r.status === 403) continue;   // model not available: try the next one
       throw new Error(this.explain(last));
     }
+    if (got429) throw new Error('Google refused the request because of a usage limit (tried ' + models.join(', ') + '). Google said: ' + got429.slice(0, 400));
     throw new Error(this.explain(last));
   },
   explain(msg) {
