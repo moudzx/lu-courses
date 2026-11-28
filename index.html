@@ -7150,8 +7150,29 @@ document.addEventListener('DOMContentLoaded', () => {
 const AI = {
   // tried in order; the first one that works is remembered
   MODELS: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
-  model() { const m = LS.get('aiModel2', ''); return this.MODELS.includes(m) ? m : this.MODELS[0]; },
-  ready() { return typeof Auth !== 'undefined' && !!Auth.user; },
+  model() { return LS.get('aiModel2', '') || this.MODELS[0]; },
+  // the site's own Gemini API key (public on purpose, chosen by the site owner)
+  KEY: 'AQ.Ab8RN6KAfttwaqtVW29vitMdaF8iwVk4t0kTDrUqpCUY5XrH6Q',
+  API: 'https://generativelanguage.googleapis.com/v1beta/',
+  ready() { return true; },
+  signedIn() { return typeof Auth !== 'undefined' && !!Auth.user; },
+  // ask Google which models this key can use; newest stable Flash first
+  async models() {
+    if (this._models) return this._models;
+    let list = [];
+    try {
+      const r = await fetch(this.API + 'models?pageSize=200', { headers: { 'x-goog-api-key': this.KEY } });
+      const j = await r.json();
+      list = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map(m => m.name.replace(/^models\//, '')).filter(n => /^gemini-\d+(\.\d+)?-flash(-lite)?$/.test(n));
+      const v = n => parseFloat(n.split('-')[1]) - (/lite/.test(n) ? 0.001 : 0);
+      list.sort((a, b) => v(b) - v(a));
+    } catch (e) { console.warn('model list', e); }
+    this._models = list.length ? list : this.MODELS;
+    const saved = LS.get('aiModel2', '');
+    if (this._models.includes(saved)) this._models = [saved].concat(this._models.filter(m => m !== saved));
+    return this._models;
+  },
   history: LS.get('aiChat', []),
   summaries: {},
 
@@ -7197,33 +7218,34 @@ const AI = {
 
   /* ------------------------------------------------------------ API call (Firebase AI Logic) */
   async generate(system, contents, maxTokens) {
-    if (!this.ready()) throw new Error('Sign in with Google to use the AI.');
-    const fb = await Auth.load();
-    if (!this.mod) this.mod = await import(Auth.SDK + 'firebase-ai.js');
-    const M = this.mod;
-    if (!this.ai) this.ai = M.getAI(fb.app, { backend: new M.GoogleAIBackend() });
-    const start = this.MODELS.indexOf(this.model());
-    let last;
-    for (let i = Math.max(0, start); i < this.MODELS.length; i++) {
-      const name = this.MODELS[i];
+    const models = await this.models();
+    let last = '';
+    for (const name of models) {
+      let r, j;
       try {
-        const model = M.getGenerativeModel(this.ai, { model: name, systemInstruction: system || undefined, generationConfig: { maxOutputTokens: maxTokens || 2048, temperature: 0.4 } });
-        const r = await model.generateContent({ contents });
-        const text = r.response.text();
-        if (!text) throw new Error('Empty answer');
+        r = await fetch(this.API + 'models/' + name + ':generateContent', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.KEY },
+          body: JSON.stringify({ systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents, generationConfig: { maxOutputTokens: maxTokens || 2048, temperature: 0.4 } })
+        });
+        j = await r.json().catch(() => ({}));
+      } catch (e) { throw new Error('Could not reach the AI. Check your internet connection.'); }
+      if (r.ok) {
+        const c = j.candidates && j.candidates[0];
+        const text = c && c.content && (c.content.parts || []).map(p => p.text || '').join('');
+        if (!text) throw new Error(c && c.finishReason === 'SAFETY' ? 'The AI declined to answer this request.' : 'The AI returned an empty answer. Try again.');
         if (LS.get('aiModel2', '') !== name) LS.set('aiModel2', name);
+        this.used = name;
+        if (this._models && this._models[0] !== name) this._models = [name].concat(this._models.filter(m => m !== name));
         return text;
-      } catch (e) {
-        last = e; const msg = String(e && e.message || e);
-        console.warn('AI model', name, msg);
-        // quota / rate limit: the same for every model, stop here
-        if (/429|quota|RESOURCE_EXHAUSTED|rate/i.test(msg)) throw new Error('The AI has reached its free usage limit for now. Please try again in a few minutes.');
-        // model not available for this project: try the next one
-        if (/404|not found|not supported|unsupported|billing|403|permission|invalid.*model/i.test(msg)) continue;
-        throw new Error(this.explain(msg));
       }
+      last = (j.error && j.error.message) || ('HTTP ' + r.status);
+      console.warn('AI model', name, r.status, last);
+      if (r.status === 429) throw new Error('The AI has reached its usage limit for now. Please try again in a minute.');
+      if (r.status === 400 && /API key|API_KEY/i.test(last) || r.status === 401) throw new Error('The site\'s AI key was rejected by Google: ' + last);
+      if (r.status === 404 || r.status === 400 || r.status === 403) continue;   // model not available: try the next one
+      throw new Error(this.explain(last));
     }
-    throw new Error(this.explain(String(last && last.message || last)));
+    throw new Error(this.explain(last));
   },
   explain(msg) {
     if (/api-not-enabled|firebasevertexai|firebaseml|AI Logic|has not been used|disabled/i.test(msg)) return 'The AI service is not enabled for this site yet (Firebase console → AI Logic → Get started).';
@@ -7244,7 +7266,7 @@ const AI = {
   async summarize(l, force) {
     if (!this.ready()) return this.needSignIn(() => this.summarize(l));
     const shell = body => this.openModal(`<div class="ai-mh"><b>✦ AI summary — ${escHTML(l.title)}</b><button class="ai-x" data-close>✕</button></div><div class="ai-mb ai-sum">${body}</div>
-      <div class="ai-mf"><span class="ai-sub">Generated by Gemini (${escHTML(this.model())}) — AI can make mistakes; the lesson is the reference.</span><span class="sp"></span><button class="btn light" id="aiRegen">↻ Regenerate</button></div>`);
+      <div class="ai-mf"><span class="ai-sub">Generated by Gemini (${escHTML(this.used || this.model())}) — AI can make mistakes; the lesson is the reference.</span><span class="sp"></span><button class="btn light" id="aiRegen">↻ Regenerate</button></div>`);
     shell('<div class="ai-wait"><span></span><span></span><span></span> Summarizing the lesson…</div>');
     $('#aiRegen').onclick = () => this.summarize(l, true);
     try {
@@ -7271,7 +7293,7 @@ const AI = {
   },
   renderChat() {
     const M = $('#aiMsgs'); if (!M) return;
-    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi${this.ready() ? ' ' + escHTML(Auth.first(Auth.name())) : ''}! I'm your study buddy.</b>${this.ready() ? '' : '<br><i>Sign in with Google (top right) to start chatting.</i>'}<br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Ask me anything.</div>`;
+    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi${this.signedIn() ? ' ' + escHTML(Auth.first(Auth.name())) : ''}! I'm your study buddy.</b><br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Ask me anything.</div>`;
     else M.innerHTML = this.history.map(m => `<div class="ai-m ${m.role}">${m.role === 'model' ? renderMD(m.text, App.cur || App.lessons[0], true) : escHTML(m.text).replace(/\n/g, '<br>')}</div>`).join('') + (this.busy ? '<div class="ai-m model"><div class="ai-wait"><span></span><span></span><span></span></div></div>' : '');
     M.querySelectorAll('.cb-btn').forEach(b => { if (b.dataset.act !== 'copy') b.remove(); });
     bindLesson(M, App.cur || App.lessons[0], App);
@@ -7320,7 +7342,7 @@ const Auth = {
   SDK: 'https://www.gstatic.com/firebasejs/13.4.0/',
   SYNC_KEYS: ['progress', 'quiz', 'tasks', 'files'],
   BRANCHES: ['Branch I (Hadath)', 'Branch II (Fanar)', 'Branch III (Tripoli)', 'Branch IV (Zahle)', 'Branch V (Saida)'],
-  MAJORS: ['Computer Science', 'Mathematics', 'Physics', 'Chemistry', 'Biology', 'Biochemistry', 'Statistics', 'Electronics', 'Other'],
+  MAJORS: ['Computer Science', 'Software Engineering', 'Mathematics', 'Physics', 'Chemistry', 'Biology', 'Biochemistry', 'Statistics', 'Electronics', 'Other'],
   YEARS: ['L1 (Semesters 1–2)', 'L2 (Semesters 3–4)', 'L3 (Semesters 5–6)', 'M1', 'M2'],
   user: null, profile: null, fb: null, status: 'idle', saveTimer: null, syncing: false,
 
