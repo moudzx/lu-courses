@@ -602,6 +602,9 @@ svg rect{rx:0;ry:0}
 @media(max-width:860px){.pf-grid{grid-template-columns:1fr}.pf-head{flex-direction:column;text-align:center}.pf-f2{grid-template-columns:1fr}.me .me-n{display:none}}
 @media(max-width:860px){.topbar .pbar,.topbar .pbar-label{display:none}}
 @media(max-width:520px){.topbar .brand small{display:none}.topbar .brand b{font-size:13px}}
+.section h3.lvl{font-family:var(--serif);font-size:21px;margin:26px 0 14px;padding-bottom:8px;border-bottom:2px solid var(--line);color:var(--ink)}
+.section h3.lvl small{font-family:var(--sans);font-size:13px;font-weight:500;color:var(--muted);margin-left:8px}
+.sem-n.m{background:var(--lu-green)}
 
 </style>
 </head>
@@ -6696,7 +6699,9 @@ const CATALOG = [
   { n: 3, courses: [['I2201', 'Client Side Web Programming'], ['I2202', 'Boolean Algebra'], ['I2203', 'Operating Systems'], ['I2204', 'Imperative Programming in C'], ['I2205', 'Graph Theory'], ['I2234', 'Python']] },
   { n: 4, courses: [['I2206', 'Data Structures & Algorithms'], ['I2207', 'Computer Architecture'], ['I2208', 'Networking'], ['I2209', 'Prolog'], ['I2210', 'Relational Databases'], ['I2211', 'Object-Oriented Programming (Java)'], ['I2235', 'Robotics']] },
   { n: 5, courses: [['I3301', 'Software Engineering'], ['I3302', 'Client Side Web Programming (PHP)'], ['I3303', 'POSIX System Calls'], ['I3304', 'Network Administration'], ['I3305', 'Graphical User Interface (Java)'], ['I3306', 'PL/SQL'], ['I3350', 'Android'], ['I3351', 'Linux System Administration']] },
-  { n: 6, courses: [['I3307', 'Theory of Computation', 'https://moudzx.github.io/theory-of-computation'], ['I3308', 'Geographical Information Systems', 'https://moudzx.github.io/helmert-transformation'], ['I3332', 'ASP.NET and C#'], ['I3335', 'Cybersecurity'], ['I3336', 'Introduction to AI'], ['I3340', 'Parallel Programming']] },
+  { n: 6, courses: [['I3307', 'Theory of Computation', 'https://moudzx.github.io/theory-of-computation'], ['I3308', 'Geographical Information Systems', 'https://moudzx.github.io/helmert-transformation'], ['I3332', 'ASP.NET and C#'], ['I3335', 'Cybersecurity'], ['I3336', 'Introduction to AI'], ['I3340', 'Parallel Programming']] },,
+  { n: 1, master: true, courses: [['IN400', 'Mathematics for Machine Learning'], ['IN401', 'Cloud Computing'], ['IN402', 'Machine Learning'], ['IN403', 'Advanced Networking'], ['IN431', 'GoF Design Patterns'], ['IN432', 'Advanced Full-Stack Web Programming'], ['IN433', 'Multimedia Processing']] },
+  { n: 2, master: true, courses: [['IN410', 'Cryptography'], ['IN411', 'Big Data'], ['IN440', 'Natural Language Processing (NLP)'], ['IN441', 'Distributed Systems'], ['IN444', 'Internet of Things (IoT)'], ['IN446', 'Deep Learning'], ['IN449', 'Advanced Databases']] }
 ];
 const App = {
   init() {
@@ -6860,8 +6865,11 @@ const App = {
       <p>The learning platform of the Faculty of Sciences, Branch III. Follow your courses semester by semester, practise with runnable examples and test yourself with quizzes and exercises taken from the tutorials, labs and past exams.</p>
       <div class="cta"><a class="btn white" href="#semesters">Browse the courses</a></div>
     </div><div class="hero-logo"><img src="${LOGO_FULL}" alt="Lebanese University — Université Libanaise"></div></div>
-    <div class="section" id="semesters"><h2>Courses by semester</h2><p class="sub">Computer Science licence, semesters 3 to 6.</p>
-      ${CATALOG.map(sem => `<div class="sem"><div class="sem-h"><span class="sem-n">S${sem.n}</span><h3>Semester ${sem.n}</h3><span class="sem-c">${sem.courses.length} courses</span></div><div class="cards">${sem.courses.map(card).join('')}</div></div>`).join('')}
+    <div class="section" id="semesters"><h2>Courses by semester</h2>
+      <h3 class="lvl">Licence in Computer Science <small>Semesters 3 to 6</small></h3>
+      ${CATALOG.filter(s => !s.master).map(sem => `<div class="sem"><div class="sem-h"><span class="sem-n">S${sem.n}</span><h3>Semester ${sem.n}</h3><span class="sem-c">${sem.courses.length} courses</span></div><div class="cards">${sem.courses.map(card).join('')}</div></div>`).join('')}
+      <h3 class="lvl">Master 1 in Computer Science <small>Semesters 1 and 2</small></h3>
+      ${CATALOG.filter(s => s.master).map(sem => `<div class="sem"><div class="sem-h"><span class="sem-n m">M1·S${sem.n}</span><h3>Master 1 — Semester ${sem.n}</h3><span class="sem-c">${sem.courses.length} courses</span></div><div class="cards">${sem.courses.map(card).join('')}</div></div>`).join('')}
     </div>
     <div class="footer">Lebanese University — Faculty of Sciences, Branch III. Progress is stored in this browser.</div>`;
     v.querySelector('.cta a[href="#semesters"]').onclick = e => { e.preventDefault(); v.querySelector('#semesters').scrollIntoView({ behavior: 'smooth' }); };
@@ -7263,10 +7271,8 @@ const AI = {
   },
   renderChat() {
     const M = $('#aiMsgs'); if (!M) return;
-    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi${this.ready() ? ' ' + escHTML(Auth.first(Auth.name())) : ''}! I'm your I3303 study buddy.</b>${this.ready() ? '' : '<br><i>Sign in with Google (top right) to start chatting.</i>'}<br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Try:
-      <div class="ai-sugg">${['Explain this lesson simply', 'Why does my program print twice?', 'Quiz me with 3 questions', 'What does this compiler error mean?'].map(s => `<button>${s}</button>`).join('')}</div></div>`;
+    if (!this.history.length) M.innerHTML = `<div class="ai-hello"><b>Hi${this.ready() ? ' ' + escHTML(Auth.first(Auth.name())) : ''}! I'm your study buddy.</b>${this.ready() ? '' : '<br><i>Sign in with Google (top right) to start chatting.</i>'}<br>I can see the current lesson, the code in your Editor and the last lines of your terminal. Ask me anything.</div>`;
     else M.innerHTML = this.history.map(m => `<div class="ai-m ${m.role}">${m.role === 'model' ? renderMD(m.text, App.cur || App.lessons[0], true) : escHTML(m.text).replace(/\n/g, '<br>')}</div>`).join('') + (this.busy ? '<div class="ai-m model"><div class="ai-wait"><span></span><span></span><span></span></div></div>' : '');
-    M.querySelectorAll('.ai-sugg button').forEach(b => b.onclick = () => { $('#aiText').value = b.textContent; this.send(); });
     M.querySelectorAll('.cb-btn').forEach(b => { if (b.dataset.act !== 'copy') b.remove(); });
     bindLesson(M, App.cur || App.lessons[0], App);
     M.scrollTop = M.scrollHeight;
