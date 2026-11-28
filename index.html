@@ -7152,7 +7152,7 @@ const AI = {
   MODELS: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
   model() { return LS.get('aiModel2', '') || this.MODELS[0]; },
   // the site's own Gemini API key (public on purpose, chosen by the site owner)
-  KEY: 'AQ.Ab8RN6KAfttwaqtVW29vitMdaF8iwVk4t0kTDrUqpCUY5XrH6Q',
+  KEY: 'AQ.Ab8RN6KTKYg6Zy6hwRlxsRw1URZCb0QwYqIvIn_Sj42gQp_fuQ',
   API: 'https://generativelanguage.googleapis.com/v1beta/',
   ready() { return true; },
   signedIn() { return typeof Auth !== 'undefined' && !!Auth.user; },
@@ -7217,9 +7217,9 @@ const AI = {
   },
 
   /* ------------------------------------------------------------ API call (Firebase AI Logic) */
-  async generate(system, contents, maxTokens) {
+  async generateDirect(system, contents, maxTokens, retry) {
     const models = await this.models();
-    let last = '', got429 = '';
+    let last = '', got429 = '', busy = '';
     for (const name of models) {
       let r, j;
       try {
@@ -7240,19 +7240,59 @@ const AI = {
       }
       last = (j.error && j.error.message) || ('HTTP ' + r.status);
       console.warn('AI model', name, r.status, last);
-      if (r.status === 429) { got429 = got429 || (name + ': ' + last); continue; }   // this model has no quota left (or none on the free tier): try the next one
-      if (r.status === 400 && /API key|API_KEY/i.test(last) || r.status === 401) throw new Error('The site\'s AI key was rejected by Google: ' + last);
+      if (r.status === 429) { got429 = got429 || (name + ': ' + last); continue; }
+      if (r.status === 503 || r.status === 500 || r.status === 504 || /high demand|overloaded|UNAVAILABLE/i.test(last)) { busy = busy || (name + ': ' + last); continue; }   // this model is busy right now: try the next one   // this model has no quota left (or none on the free tier): try the next one
+      if (r.status === 400 && /API key|API_KEY/i.test(last) || r.status === 401 || /UNAUTHENTICATED|ACCESS_TOKEN_TYPE|API key not valid/i.test(last)) { const e = new Error(last); e.keyRejected = true; throw e; }
       if (r.status === 404 || r.status === 400 || r.status === 403) continue;   // model not available: try the next one
       throw new Error(this.explain(last));
     }
+    if (busy && !retry) { await new Promise(r => setTimeout(r, 2500)); return this.generateDirect(system, contents, maxTokens, true); }
+    if (busy) throw new Error('Gemini is very busy right now (all models were overloaded). Please try again in a minute.');
     if (got429) throw new Error('Google refused the request because of a usage limit (tried ' + models.join(', ') + '). Google said: ' + got429.slice(0, 400));
     throw new Error(this.explain(last));
   },
+  // 1) the site's Gemini key; 2) if Google rejects it, Firebase AI Logic (the Firebase project's own access to Gemini)
+  async generate(system, contents, maxTokens) {
+    if (!this.keyBad) {
+      try { const t = await this.generateDirect(system, contents, maxTokens); this.via = 'key'; return t; }
+      catch (e) { if (!e.keyRejected) throw e; this.keyBad = e.message; console.warn('Gemini key rejected, using Firebase AI Logic:', e.message); }
+    }
+    try { const t = await this.generateFirebase(system, contents, maxTokens); this.via = 'firebase'; return t; }
+    catch (e) { throw new Error(e.message + (this.keyBad ? ' (The Gemini key was also rejected by Google: ' + this.keyBad + ')' : '')); }
+  },
+  async generateFirebase(system, contents, maxTokens) {
+    if (typeof Auth === 'undefined' || !Auth.configured() || !Auth.onWeb()) throw new Error('The AI only works on the website (moudzx.github.io/lu-courses).');
+    const fb = await Auth.load();
+    if (!this.mod) this.mod = await import(Auth.SDK + 'firebase-ai.js');
+    const M = this.mod;
+    if (!this.ai) this.ai = M.getAI(fb.app, { backend: new M.GoogleAIBackend() });
+    const list = await this.models().catch(() => this.MODELS);
+    const names = [...new Set((this.fbModel ? [this.fbModel] : []).concat(list, this.MODELS))];
+    let quota = '', last = '';
+    for (const name of names) {
+      try {
+        const model = M.getGenerativeModel(this.ai, { model: name, systemInstruction: system || undefined, generationConfig: { maxOutputTokens: maxTokens || 2048, temperature: 0.4 } });
+        const r = await model.generateContent({ contents });
+        const text = r.response.text();
+        if (!text) throw new Error('Empty answer');
+        this.fbModel = name; this.used = name;
+        return text;
+      } catch (e) {
+        last = String(e && e.message || e); console.warn('Firebase AI', name, last);
+        if (/\[429|RESOURCE_EXHAUSTED/i.test(last)) { quota = quota || name + ': ' + last; continue; }
+        if (/\[40[34]|not found|not supported|unsupported|invalid.*model/i.test(last)) continue;
+        throw new Error(this.explain(last));
+      }
+    }
+    if (quota) throw new Error('Google refused the request because of a usage limit. Google said: ' + quota.slice(0, 400));
+    throw new Error(this.explain(last));
+  },
   explain(msg) {
-    if (/api-not-enabled|firebasevertexai|firebaseml|AI Logic|has not been used|disabled/i.test(msg)) return 'The AI service is not enabled for this site yet (Firebase console → AI Logic → Get started).';
-    if (/network|fetch|Failed to fetch/i.test(msg)) return 'Could not reach the AI. Check your internet connection.';
-    if (/SAFETY|blocked/i.test(msg)) return 'The AI declined to answer this request.';
-    return 'AI error: ' + msg.replace(/^\[?FirebaseError\]?:?\s*/i, '').slice(0, 300);
+    const raw = String(msg).replace(/^\[?FirebaseError\]?:?\s*/i, '').slice(0, 350);
+    if (/api-not-enabled|has not been used|SERVICE_DISABLED|is disabled/i.test(msg)) return 'The AI service is not enabled yet (Firebase console → AI Services → AI Logic → Get started). Google said: ' + raw;
+    if (/Failed to fetch|NetworkError|network-request-failed/i.test(msg)) return 'Could not reach the AI. Check your internet connection.';
+    if (/finishReason.{0,5}SAFETY|blocked due to safety/i.test(msg)) return 'The AI declined to answer this request.';
+    return 'AI error: ' + raw;
   },
 
   /* ------------------------------------------------------------ summarize */
